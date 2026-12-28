@@ -11,8 +11,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Dict, Optional
@@ -29,6 +29,64 @@ class Room:
     move_in_date: date
     headcount: int
     move_out_date: Optional[date] = None
+    handover_date: Optional[date] = None  # 期中換房客時，下一位房客的起算日（當天歸下一位）
+
+
+@dataclass
+class Changeover:
+    """同一間房在計費期間中途換房客。"""
+
+    room_id: str
+    handover_date: date  # 新房客起算日
+    handover_reading: float  # 交接時的電表度數
+    new_headcount: int = 1
+
+
+def split_room_for_changeover(
+    rooms: Dict[str, Room],
+    initial_readings: Dict[str, float],
+    new_readings: Dict[str, float],
+    changeover: Changeover,
+) -> tuple[Dict[str, Room], Dict[str, float], Dict[str, float]]:
+    """把換房客的那間房拆成「前房客（含空窗期）」與「新房客」兩筆，其餘房間原樣保留。
+
+    交接日當天算新房客的，兩筆天數相加等於整間房原本的天數，不重複也不漏算；
+    因此人數沒變時，其他房間的應繳金額跟沒有換房客時完全相同。
+    """
+    target = changeover.room_id
+    start, end = initial_readings[target], new_readings[target]
+    if not start <= changeover.handover_reading <= end:
+        raise ValueError(
+            f"{target} 交接度數 {changeover.handover_reading:g} 必須介於"
+            f"起始度數 {start:g} 與期末度數 {end:g} 之間"
+        )
+
+    old_id, new_id = f"{target} 前房客（含空窗期）", f"{target} 新房客"
+    out_rooms: Dict[str, Room] = {}
+    out_initial: Dict[str, float] = {}
+    out_new: Dict[str, float] = {}
+    for room_id, room in rooms.items():
+        if room_id != target:
+            out_rooms[room_id] = room
+            out_initial[room_id] = initial_readings[room_id]
+            out_new[room_id] = new_readings[room_id]
+            continue
+        # 空窗期併入前房客這一筆，所以算到交接日為止，不看前房客實際退租日
+        out_rooms[old_id] = replace(
+            room, room_id=old_id, move_out_date=None, handover_date=changeover.handover_date
+        )
+        out_initial[old_id], out_new[old_id] = start, changeover.handover_reading
+        out_rooms[new_id] = replace(
+            room,
+            room_id=new_id,
+            name="新房客",
+            contract_date=changeover.handover_date,
+            move_in_date=changeover.handover_date,
+            move_out_date=None,
+            headcount=changeover.new_headcount,
+        )
+        out_initial[new_id], out_new[new_id] = changeover.handover_reading, end
+    return out_rooms, out_initial, out_new
 
 
 def load_rooms_config(path: Path = CONFIG_PATH) -> tuple[Dict[str, Room], date]:
@@ -85,12 +143,16 @@ def calculate_electricity_usage_days(
     contract_date: date,
     electricity_period_start: date,
     electricity_period_end: date,
+    handover_date: Optional[date] = None,
 ) -> int:
     """計算某房間在電費計費區間內用於分攤「公電」的天數。
 
     比照房東試算表：以簽約日（而非實際入住日）與電費帳單起始日兩者較晚者起算，
     到電費帳單結束日為止，不像水費天數那樣頭尾皆計（不 +1）。
+    期中換房客時，前房客只算到交接日。
     """
+    if handover_date is not None and handover_date < electricity_period_end:
+        electricity_period_end = handover_date
     if electricity_period_start >= contract_date:
         days = (electricity_period_end - electricity_period_start).days
     else:
@@ -121,7 +183,10 @@ def calculate_electricity(
 
     usage_days = {
         room_id: calculate_electricity_usage_days(
-            room.contract_date, electricity_period_start, electricity_period_end
+            room.contract_date,
+            electricity_period_start,
+            electricity_period_end,
+            room.handover_date,
         )
         for room_id, room in rooms.items()
     }
@@ -212,9 +277,13 @@ def calculate_all(
     水費與電費計費區間各自獨立（台水、台電是不同單位、不同抄表週期）。
     """
     full_period_days = (water_period_end - water_period_start).days + 1
+    # 水費天數頭尾皆計，交接日當天歸新房客，所以前房客算到交接日前一天
     occupied_days = {
         room_id: calculate_occupied_days(
-            room.move_in_date, water_period_end, water_period_start, room.move_out_date
+            room.move_in_date,
+            water_period_end,
+            water_period_start,
+            room.handover_date - timedelta(days=1) if room.handover_date else room.move_out_date,
         )
         for room_id, room in rooms.items()
     }

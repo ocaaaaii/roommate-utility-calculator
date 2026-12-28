@@ -2,6 +2,7 @@ import unittest
 from datetime import date
 
 from src.calculator import (
+    Changeover,
     Room,
     calculate_all,
     calculate_electricity,
@@ -11,6 +12,7 @@ from src.calculator import (
     calculate_water_usage_fee,
     generate_line_message,
     load_rooms_config,
+    split_room_for_changeover,
 )
 
 
@@ -408,6 +410,49 @@ class TestGenerateLineMessage(unittest.TestCase):
         )
 
         self.assertNotIn("電費計費區間", message)
+
+
+class TestChangeover(unittest.TestCase):
+    """2026/12 這期 4C 於 12/15 換房客（電表為實際數字；帳單金額與期間為假設值）。"""
+
+    INITIAL = {"3A": 330, "3B": 365, "4C": 1408, "4D": 569, "5E": 1544, "6F": 1391}
+    NEW = {"3A": 438, "3B": 485, "4C": 1590, "4D": 701, "5E": 1967, "6F": 1757}
+    OLD_ID, NEW_ID = "4C 前房客（含空窗期）", "4C 新房客"
+
+    def _run(self, changeover=None, water_end=date(2026, 12, 20)):
+        rooms, _ = load_rooms_config()
+        initial, new = self.INITIAL, self.NEW
+        if changeover:
+            rooms, initial, new = split_room_for_changeover(rooms, initial, new, changeover)
+        return calculate_all(
+            rooms, initial, new, 5.0, 12000.0, date(2026, 10, 18), date(2026, 12, 18),
+            748.0, 88.0, date(2026, 10, 10), water_end,
+        )
+
+    def test_usage_and_days_split_without_overlap(self):
+        whole = self._run()["4C"]
+        split = self._run(Changeover("4C", date(2026, 12, 15), 1583))
+        old, new = split[self.OLD_ID], split[self.NEW_ID]
+        self.assertEqual((old["electricity_usage_kwh"], new["electricity_usage_kwh"]), (175, 7))
+        self.assertEqual((old["electricity_usage_days"], new["electricity_usage_days"]), (58, 3))
+        self.assertEqual((old["occupied_days"], new["occupied_days"]), (66, 6))
+        for key in ("electricity_usage_days", "occupied_days"):
+            self.assertEqual(old[key] + new[key], whole[key])
+
+    def test_other_rooms_unchanged(self):
+        whole = self._run()
+        split = self._run(Changeover("4C", date(2026, 12, 15), 1583))
+        for room_id in ("3A", "3B", "4D", "5E", "6F"):
+            self.assertEqual(split[room_id], whole[room_id])
+
+    def test_new_tenant_pays_no_water_when_bill_ends_before_handover(self):
+        split = self._run(Changeover("4C", date(2026, 12, 15), 1583), water_end=date(2026, 12, 7))
+        self.assertEqual(split[self.NEW_ID]["water_fee"], 0)
+        self.assertEqual(split[self.OLD_ID]["occupied_days"], split["3A"]["occupied_days"])
+
+    def test_reading_outside_range_rejected(self):
+        with self.assertRaises(ValueError):
+            self._run(Changeover("4C", date(2026, 12, 15), 1600))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,13 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from src.calculator import calculate_all, generate_line_message, load_rooms_config
+from src.calculator import (
+    Changeover,
+    calculate_all,
+    generate_line_message,
+    load_rooms_config,
+    split_room_for_changeover,
+)
 
 QR_CODE_PATH = Path(__file__).resolve().parent / "img" / "bank_account.jpg"
 
@@ -263,6 +269,30 @@ with st.form("bill_form"):
                 "headcount": o_headcount,
             }
 
+    with st.expander("期中換房客（同一間房這期有前、後兩位房客時才需要填）"):
+        st.caption(
+            "選了房號後，該房會拆成「前房客（含空窗期）」與「新房客」兩筆，其他房間算法不變。"
+            "交接日當天算新房客；上方該房的人數代表前房客人數。"
+        )
+        cc1, cc2, cc3, cc4 = st.columns(4)
+        with cc1:
+            changeover_room = st.selectbox(
+                "換房客的房號", ["無", *rooms], key="changeover_room"
+            )
+        with cc2:
+            changeover_date = st.date_input(
+                "新房客起算日", value=date(2026, 12, 15), key="changeover_date"
+            )
+        with cc3:
+            changeover_reading = st.number_input(
+                "交接時電表度數", min_value=0.0, value=0.0, step=1.0, key="changeover_reading"
+            )
+        with cc4:
+            changeover_headcount = st.number_input(
+                "新房客人數", min_value=1, max_value=4, value=1, step=1,
+                key="changeover_headcount",
+            )
+
     st.markdown('<span class="section-tag">電費資訊</span>', unsafe_allow_html=True)
     col_e1, col_e2, col_e3 = st.columns(3)
     with col_e1:
@@ -362,10 +392,28 @@ if submitted:
         )
         for room_id, room in rooms.items()
     }
+    calc_rooms, calc_initial, calc_new = working_rooms, initial_readings, new_readings
+    if changeover_room != "無":
+        if not electricity_period_start <= changeover_date <= electricity_period_end:
+            st.error("新房客起算日不在電費帳單期間內，請確認日期。")
+            st.stop()
+        try:
+            calc_rooms, calc_initial, calc_new = split_room_for_changeover(
+                working_rooms,
+                initial_readings,
+                new_readings,
+                Changeover(
+                    changeover_room, changeover_date, changeover_reading, changeover_headcount
+                ),
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+            st.stop()
+
     summary = calculate_all(
-        working_rooms,
-        initial_readings,
-        new_readings,
+        calc_rooms,
+        calc_initial,
+        calc_new,
         unit_price,
         total_electricity_bill,
         electricity_period_start,
@@ -412,6 +460,14 @@ if submitted:
             }
             for room_id, o in room_overrides.items()
         },
+        "changeover": {
+            "room_id": changeover_room,
+            "handover_date": changeover_date.isoformat(),
+            "handover_reading": changeover_reading,
+            "new_headcount": changeover_headcount,
+        }
+        if changeover_room != "無"
+        else None,
         "results": {
             room_id: {k: v for k, v in info.items() if k != "name"}
             for room_id, info in summary.items()
