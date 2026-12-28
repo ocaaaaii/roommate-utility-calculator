@@ -1,0 +1,21 @@
+{
+  "electricity_period_start": null,
+  "electricity_period_end": null,
+  "meter_reading_date": "2026-12-19",
+  "total_electricity_bill": 0,
+  "unit_price": 0,
+  "water_period_start": "2026-10-06",
+  "water_period_end": "2026-12-04",
+  "total_water_base_fee": 748,
+  "water_usage_fee": 110,
+  "water_conservation_fee": 11,
+  "due_date": null,
+  "initial_readings": {"3A": 330, "3B": 365, "4C": 1408, "4D": 569, "5E": 1544, "6F": 1391},
+  "new_readings": {"3A": 438, "3B": 485, "4C": 1590, "4D": 701, "5E": 1967, "6F": 1757},
+  "changeover": {
+    "room_id": "4C",
+    "handover_date": "2026-12-15",
+    "handover_reading": 1583,
+    "new_headcount": 1
+  }
+}

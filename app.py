@@ -18,6 +18,7 @@ from src.calculator import (
     split_room_for_changeover,
 )
 
+PERIOD_PATH = Path(__file__).resolve().parent / "config" / "current_period.json"
 QR_CODE_PATH = Path(__file__).resolve().parent / "img" / "bank_account.jpg"
 
 st.set_page_config(page_title="葫洲美好際寓 水電分帳試算", layout="wide")
@@ -200,17 +201,17 @@ def _merge_history(records: list[dict]) -> None:
 if "history" not in st.session_state:
     st.session_state["history"] = []
 
-latest_record = (
-    max(st.session_state["history"], key=lambda r: r["electricity_period_end"])
-    if st.session_state["history"]
-    else None
-)
-latest_new_readings = latest_record["inputs"]["new_readings"] if latest_record else {}
-
 # ---------------------------------------------------------------------------
 # 資料
 # ---------------------------------------------------------------------------
 rooms, _ = load_rooms_config()
+period = json.loads(PERIOD_PATH.read_text(encoding="utf-8"))
+
+
+def _period_date(field: str) -> date | None:
+    """本期設定檔裡的日期；帳單還沒來的欄位是 null，表單留空等使用者填。"""
+    return date.fromisoformat(period[field]) if period[field] else None
+
 
 st.markdown("# 葫洲美好際寓 水電分帳試算")
 st.caption("透天厝分租套房水電分帳小工具 — 電費依用電量分攤，水費依天數與人數加權分攤。")
@@ -223,12 +224,28 @@ st.caption(
 uploaded_history = st.file_uploader(
     "上傳先前下載的歷史紀錄（JSON，選填）", type="json", key="history_upload"
 )
+uploaded_records = []
 if uploaded_history is not None:
     try:
         loaded = json.load(uploaded_history)
         _merge_history(loaded.get("records", []))
+        uploaded_records = loaded.get("records", [])
     except (json.JSONDecodeError, AttributeError, KeyError):
         st.error("這個檔案看起來不是有效的歷史紀錄 JSON，請確認上傳的檔案內容。")
+
+# 預設帶入 current_period.json 的本期資料；上傳的歷史紀錄若已含本期（或更新），
+# 代表要算下一期，改用該紀錄的期末度數當起始度數。比本期舊的紀錄不影響度數。
+latest_record = max(uploaded_records, key=lambda r: r["meter_reading_date"], default=None)
+if latest_record and latest_record["meter_reading_date"] >= period["meter_reading_date"]:
+    default_initial = default_new = latest_record["inputs"]["new_readings"]
+    default_changeover = None
+    form_key = f"after_{latest_record['meter_reading_date']}"
+    readings_date = latest_record["meter_reading_date"]
+    period = dict.fromkeys(period)  # 下一期的帳單與日期留空，避免誤用本期數字
+else:
+    default_initial, default_new = period["initial_readings"], period["new_readings"]
+    default_changeover = period["changeover"]
+    form_key = readings_date = period["meter_reading_date"]
 
 st.markdown("---")
 
@@ -277,43 +294,58 @@ with st.form("bill_form"):
         cc1, cc2, cc3, cc4 = st.columns(4)
         with cc1:
             changeover_room = st.selectbox(
-                "換房客的房號", ["無", *rooms], key="changeover_room"
+                "換房客的房號",
+                ["無", *rooms],
+                index=[None, *rooms].index(default_changeover and default_changeover["room_id"]),
+                key=f"changeover_room_{form_key}",
             )
         with cc2:
             changeover_date = st.date_input(
-                "新房客起算日", value=date(2026, 12, 15), key="changeover_date"
+                "新房客起算日",
+                value=date.fromisoformat(default_changeover["handover_date"])
+                if default_changeover
+                else date.today(),
+                key=f"changeover_date_{form_key}",
             )
         with cc3:
             changeover_reading = st.number_input(
-                "交接時電表度數", min_value=0.0, value=0.0, step=1.0, key="changeover_reading"
+                "交接時電表度數",
+                min_value=0.0,
+                value=float(default_changeover["handover_reading"]) if default_changeover else 0.0,
+                step=1.0,
+                key=f"changeover_reading_{form_key}",
             )
         with cc4:
             changeover_headcount = st.number_input(
-                "新房客人數", min_value=1, max_value=4, value=1, step=1,
-                key="changeover_headcount",
+                "新房客人數",
+                min_value=1,
+                max_value=4,
+                value=default_changeover["new_headcount"] if default_changeover else 1,
+                step=1,
+                key=f"changeover_headcount_{form_key}",
             )
 
     st.markdown('<span class="section-tag">電費資訊</span>', unsafe_allow_html=True)
     col_e1, col_e2, col_e3 = st.columns(3)
     with col_e1:
         electricity_period_start = st.date_input(
-            "電費帳單期間開始", value=date(2026, 6, 17)
+            "電費帳單期間開始", value=_period_date("electricity_period_start")
         )
     with col_e2:
         electricity_period_end = st.date_input(
-            "電費帳單期間結束", value=date(2026, 8, 18)
+            "電費帳單期間結束", value=_period_date("electricity_period_end")
         )
     with col_e3:
-        meter_reading_date = st.date_input("抄表日", value=date(2026, 8, 19))
+        meter_reading_date = st.date_input("抄表日", value=_period_date("meter_reading_date"))
 
     col_e4, col_e5 = st.columns(2)
     with col_e4:
         total_electricity_bill = st.number_input(
-            "本期總電費 (元)", min_value=0.0, step=100.0, value=0.0
+            "本期總電費 (元)", min_value=0.0, step=100.0, value=float(period["total_electricity_bill"] or 0)
         )
     with col_e5:
         unit_price = st.number_input(
-            "當期每度平均電價 (元/度)", min_value=0.0, step=0.1, value=0.0,
+            "當期每度平均電價 (元/度)", min_value=0.0, step=0.1, value=float(period["unit_price"] or 0),
             help="以台電帳單上的每度電價填入，用來計算各房自家用電費用；"
             "總電費扣除各房自家用電費後的公電（公共用電）將依人數比例分攤。",
         )
@@ -325,29 +357,29 @@ with st.form("bill_form"):
     )
     col_w1, col_w2 = st.columns(2)
     with col_w1:
-        water_period_start = st.date_input("計費開始日", value=date(2026, 6, 9))
+        water_period_start = st.date_input("計費開始日", value=_period_date("water_period_start"))
     with col_w2:
-        water_period_end = st.date_input("計費結束日", value=date(2026, 8, 5))
+        water_period_end = st.date_input("計費結束日", value=_period_date("water_period_end"))
 
     col_w3, col_w4, col_w5 = st.columns(3)
     with col_w3:
         total_water_base_fee = st.number_input(
-            "基本費 (元)", min_value=0.0, step=10.0, value=0.0
+            "基本費 (元)", min_value=0.0, step=10.0, value=float(period["total_water_base_fee"] or 0)
         )
     with col_w4:
         water_usage_fee = st.number_input(
-            "用水費 (元)", min_value=0.0, step=10.0, value=0.0
+            "用水費 (元)", min_value=0.0, step=10.0, value=float(period["water_usage_fee"] or 0)
         )
     with col_w5:
         water_conservation_fee = st.number_input(
-            "水源保育與回饋費 (元)", min_value=0.0, step=1.0, value=0.0
+            "水源保育與回饋費 (元)", min_value=0.0, step=1.0, value=float(period["water_conservation_fee"] or 0)
         )
     total_water_usage_fee = water_usage_fee + water_conservation_fee
 
     st.markdown('<span class="section-tag">6 間房電表度數</span>', unsafe_allow_html=True)
     st.caption(
-        "「起始度數」已經自動帶入歷史紀錄裡上一期的期末度數（第一次使用、或還沒有歷史紀錄時，"
-        "才會退回設定檔裡的預設值）；如果數字不對可以直接覆蓋，不需要改設定檔。"
+        f"已帶入 {readings_date} 抄表的度數；若上傳的歷史紀錄已含這一期，"
+        "則改帶該期的期末度數作為下一期的起始度數。數字不對可以直接覆蓋。"
     )
     initial_readings = {}
     new_readings = {}
@@ -356,15 +388,14 @@ with st.form("bill_form"):
         with reading_cols[i % 3]:
             headcount_note = f"（{room_overrides[room_id]['headcount']}人）" if room_overrides[room_id]["headcount"] == 2 else ""
             st.markdown(f"{room_id}{headcount_note}")
-            default_initial_reading = latest_new_readings.get(room_id, room.initial_reading)
             initial_readings[room_id] = st.number_input(
-                "起始度數", min_value=0.0, value=float(default_initial_reading),
-                step=1.0, key=f"initial_{room_id}",
+                "起始度數", min_value=0.0, value=float(default_initial[room_id]),
+                step=1.0, key=f"initial_{room_id}_{form_key}",
             )
             new_readings[room_id] = st.number_input(
                 "期末度數", min_value=float(initial_readings[room_id]),
-                value=float(initial_readings[room_id]),
-                step=1.0, key=f"reading_{room_id}",
+                value=max(float(default_new[room_id]), float(initial_readings[room_id])),
+                step=1.0, key=f"reading_{room_id}_{form_key}",
             )
 
     st.markdown('<span class="section-tag">通知訊息設定</span>', unsafe_allow_html=True)
@@ -374,7 +405,7 @@ with st.form("bill_form"):
             "匯款帳號", value="中國信託(822) 274540384326"
         )
     with col7:
-        due_date = st.date_input("匯款截止日", value=date(2026, 8, 25))
+        due_date = st.date_input("匯款截止日", value=_period_date("due_date"))
 
     if QR_CODE_PATH.exists():
         st.image(str(QR_CODE_PATH), caption="中國信託銀行 轉帳 QR Code", width=220)
@@ -382,6 +413,22 @@ with st.form("bill_form"):
     submitted = st.form_submit_button("開始計算分帳")
 
 if submitted:
+    missing = [
+        label
+        for label, value in {
+            "電費帳單期間開始": electricity_period_start,
+            "電費帳單期間結束": electricity_period_end,
+            "抄表日": meter_reading_date,
+            "水費計費開始日": water_period_start,
+            "水費計費結束日": water_period_end,
+            "匯款截止日": due_date,
+        }.items()
+        if value is None
+    ]
+    if missing:
+        st.error("請先填寫：" + "、".join(missing))
+        st.stop()
+
     working_rooms = {
         room_id: replace(
             room,
