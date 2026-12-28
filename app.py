@@ -150,23 +150,39 @@ st.markdown(
 
     /* 檔案上傳元件在表單外，會直接繼承頁面層級「米色文字配綠底」的樣式，
        導致按鈕文字在白色按鈕底上變成看不見；改成跟表單卡片一致的配色 */
-    div[data-testid="stFileUploaderDropzone"] {
+    [data-testid="stFileUploaderDropzone"] {
         background-color: var(--beige) !important;
         border: 1px dashed var(--border-soft) !important;
         border-radius: 10px;
     }
-    div[data-testid="stFileUploaderDropzone"] span,
-    div[data-testid="stFileUploaderDropzone"] small,
-    div[data-testid="stFileUploaderDropzone"] p,
-    div[data-testid="stFileUploaderDropzone"] div {
+    [data-testid="stFileUploaderDropzone"] span,
+    [data-testid="stFileUploaderDropzone"] small,
+    [data-testid="stFileUploaderDropzone"] p,
+    [data-testid="stFileUploaderDropzone"] div {
         color: var(--gray-brown-deep) !important;
     }
-    div[data-testid="stFileUploaderDropzone"] button {
+    [data-testid="stFileUploaderDropzone"] button {
         background-color: var(--morandi-green-deep) !important;
         color: #FFFFFF !important;
         border: none !important;
     }
-    div[data-testid="stFileUploaderDropzone"] button span {
+    [data-testid="stFileUploaderDropzone"] button * {
+        color: #FFFFFF !important;
+    }
+
+    /* 錯誤／提示訊息是淺色底，不能沿用頁面層級的米色文字 */
+    .stApp div[data-testid="stAlert"] p {
+        color: var(--gray-brown-deep) !important;
+    }
+
+    /* 深綠底按鈕（送出、下載）一律白字 */
+    .stDownloadButton > button {
+        background-color: var(--morandi-green-deep);
+        border: none;
+        border-radius: 10px;
+    }
+    .stApp .stFormSubmitButton button *,
+    .stApp .stDownloadButton button * {
         color: #FFFFFF !important;
     }
     </style>
